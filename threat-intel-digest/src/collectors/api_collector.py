@@ -4,16 +4,69 @@ Consulta APIs de threat intelligence (VirusTotal, AbuseIPDB, AlienVault OTX, Sho
 para enriquecer el reporte con IOCs, reputacion de IPs y analisis de hashes.
 """
 
-import os
-import requests
+from __future__ import annotations
+
+import ipaddress
 import logging
+import os
+import re
+import sys
+from pathlib import Path
+
+import requests
 
 logger = logging.getLogger(__name__)
 
+_SRC_DIR = Path(__file__).resolve().parent.parent
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from text_utils import mask_shodan_key  # noqa: E402
+
 VIRUSTOTAL_BASE = "https://www.virustotal.com/api/v3"
-ABUSEIPDB_BASE  = "https://api.abuseipdb.com/api/v2"
-OTX_BASE        = "https://otx.alienvault.com/api/v1"
-SHODAN_BASE     = "https://api.shodan.io"
+ABUSEIPDB_BASE = "https://api.abuseipdb.com/api/v2"
+OTX_BASE = "https://otx.alienvault.com/api/v1"
+SHODAN_BASE = "https://api.shodan.io"
+
+API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
+IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+IPV6_RE = re.compile(r"\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b")
+DEFAULT_MAX_IOCS = 5
+
+
+def _is_public_ip(value: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def extract_public_ips(*texts: str | None, limit: int | None = None) -> list[str]:
+    """Extrae IPs publicas IPv4/IPv6 de textos, sin duplicados."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    for text in texts:
+        if not text:
+            continue
+        candidates = IPV4_RE.findall(str(text)) + IPV6_RE.findall(str(text))
+        for candidate in candidates:
+            if candidate in seen or not _is_public_ip(candidate):
+                continue
+            seen.add(candidate)
+            found.append(candidate)
+            if limit is not None and len(found) >= limit:
+                return found
+
+    return found
 
 
 def get_virustotal_ip_report(ip: str) -> dict | None:
@@ -45,7 +98,7 @@ def get_virustotal_ip_report(ip: str) -> dict | None:
             "verdict": "malicious" if malicious > 3 else "clean",
         }
 
-    except requests.RequestException as e:
+    except API_ERRORS as e:
         logger.error(f"Error consultando VirusTotal para IP {ip}: {e}")
         return None
 
@@ -78,7 +131,7 @@ def get_abuseipdb_report(ip: str, max_age_days: int = 30) -> dict | None:
             "is_tor": data.get("isTor", False),
         }
 
-    except requests.RequestException as e:
+    except API_ERRORS as e:
         logger.error(f"Error consultando AbuseIPDB para IP {ip}: {e}")
         return None
 
@@ -100,7 +153,7 @@ def get_top_abusive_ips(limit: int = 5) -> list[dict]:
     try:
         response = requests.get(url, headers=headers, params=params, timeout=10)
         response.raise_for_status()
-        entries = response.json().get("data", [])
+        entries = response.json().get("data") or []
 
         return [
             {
@@ -113,23 +166,9 @@ def get_top_abusive_ips(limit: int = 5) -> list[dict]:
             for e in entries
         ]
 
-    except requests.RequestException as e:
+    except API_ERRORS as e:
         logger.error(f"Error obteniendo blacklist de AbuseIPDB: {e}")
         return []
-
-
-def collect_all() -> dict:
-    """
-    Punto de entrada principal del modulo.
-    Retorna un diccionario con todos los datos recopilados desde APIs.
-    """
-    top_ips    = get_top_abusive_ips(limit=5)
-    otx_pulses = get_otx_latest_pulses(limit=5)
-
-    return {
-        "top_abusive_ips": top_ips,
-        "otx_pulses":      otx_pulses,
-    }
 
 
 def get_otx_latest_pulses(limit: int = 5) -> list[dict]:
@@ -149,22 +188,27 @@ def get_otx_latest_pulses(limit: int = 5) -> list[dict]:
     try:
         response = requests.get(url, headers=headers, params=params, timeout=10)
         response.raise_for_status()
-        pulses = response.json().get("results", [])
+        pulses = response.json().get("results") or []
 
-        return [
-            {
+        parsed = []
+        for p in pulses:
+            indicators = p.get("indicators") or []
+            parsed.append({
                 "name": p.get("name", "Sin nombre"),
                 "description": p.get("description", ""),
                 "author": p.get("author_name", "Unknown"),
-                "tags": p.get("tags", []),
-                "ioc_count": len(p.get("indicators", [])),
+                "tags": p.get("tags") or [],
+                "ioc_count": len(indicators),
+                "indicators": [
+                    ind.get("indicator") if isinstance(ind, dict) else str(ind)
+                    for ind in indicators
+                ],
                 "created": p.get("created", ""),
                 "url": f"https://otx.alienvault.com/pulse/{p.get('id', '')}",
-            }
-            for p in pulses
-        ]
+            })
+        return parsed
 
-    except requests.RequestException as e:
+    except API_ERRORS as e:
         logger.error(f"Error consultando AlienVault OTX: {e}")
         return []
 
@@ -187,15 +231,97 @@ def get_shodan_ip_info(ip: str) -> dict | None:
         response.raise_for_status()
         data = response.json()
 
+        vulns = data.get("vulns") or {}
+        if isinstance(vulns, dict):
+            vuln_list = list(vulns.keys())
+        else:
+            vuln_list = list(vulns)
+
         return {
             "ip": ip,
             "org": data.get("org", "Unknown"),
             "country": data.get("country_name", "Unknown"),
-            "open_ports": data.get("ports", []),
-            "hostnames": data.get("hostnames", []),
-            "vulnerabilities": list(data.get("vulns", {}).keys()),
+            "open_ports": data.get("ports") or [],
+            "hostnames": data.get("hostnames") or [],
+            "vulnerabilities": vuln_list,
         }
 
-    except requests.RequestException as e:
-        logger.error(f"Error consultando Shodan para IP {ip}: {e}")
+    except API_ERRORS as e:
+        logger.error(
+            f"Error consultando Shodan para IP {ip}: {mask_shodan_key(str(e))}"
+        )
         return None
+
+
+def _collect_candidate_ips(
+    articles: list[dict] | None,
+    otx_pulses: list[dict],
+    limit: int,
+) -> list[str]:
+    texts: list[str] = []
+    for article in articles or []:
+        texts.extend([
+            article.get("title"),
+            article.get("summary"),
+            article.get("ai_summary"),
+            article.get("url"),
+        ])
+    for pulse in otx_pulses:
+        texts.extend([
+            pulse.get("name"),
+            pulse.get("description"),
+        ])
+        for indicator in pulse.get("indicators") or []:
+            texts.append(indicator)
+    return extract_public_ips(*texts, limit=limit)
+
+
+def enrich_public_ips(ips: list[str]) -> list[dict]:
+    """
+    Enriquece IPs publicas con VirusTotal, AbuseIPDB y Shodan
+    cuando las API keys correspondientes estan configuradas.
+    """
+    has_vt = bool(os.getenv("VIRUSTOTAL_API_KEY"))
+    has_abuse = bool(os.getenv("ABUSEIPDB_API_KEY"))
+    has_shodan = bool(os.getenv("SHODAN_API_KEY"))
+
+    if not ips or not (has_vt or has_abuse or has_shodan):
+        return []
+
+    enriched = []
+    for ip in ips:
+        entry: dict = {"ip": ip}
+        if has_vt:
+            report = get_virustotal_ip_report(ip)
+            if report:
+                entry["virustotal"] = report
+        if has_abuse:
+            report = get_abuseipdb_report(ip)
+            if report:
+                entry["abuseipdb"] = report
+        if has_shodan:
+            report = get_shodan_ip_info(ip)
+            if report:
+                entry["shodan"] = report
+        if len(entry) > 1:
+            enriched.append(entry)
+
+    return enriched
+
+
+def collect_all(articles: list[dict] | None = None) -> dict:
+    """
+    Punto de entrada principal del modulo.
+    Retorna un diccionario con todos los datos recopilados desde APIs.
+    """
+    top_ips = get_top_abusive_ips(limit=5)
+    otx_pulses = get_otx_latest_pulses(limit=5)
+    max_iocs = int(os.getenv("MAX_IOC_ENRICHMENT", str(DEFAULT_MAX_IOCS)))
+    candidate_ips = _collect_candidate_ips(articles, otx_pulses, limit=max_iocs)
+    enriched_iocs = enrich_public_ips(candidate_ips)
+
+    return {
+        "top_abusive_ips": top_ips,
+        "otx_pulses": otx_pulses,
+        "enriched_iocs": enriched_iocs,
+    }

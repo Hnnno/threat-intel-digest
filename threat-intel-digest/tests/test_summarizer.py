@@ -3,10 +3,9 @@ test_summarizer.py
 Tests unitarios para el modulo de resumen con IA.
 """
 
-import pytest
-from unittest.mock import patch, MagicMock
-from src.processors.summarizer import summarize_article, summarize_all
+from unittest.mock import MagicMock, patch
 
+from src.processors.summarizer import summarize_all, summarize_article
 
 SAMPLE_ARTICLE = {
     "title": "Critical RCE in Apache HTTP Server",
@@ -54,3 +53,18 @@ def test_summarize_all_adds_ai_summary(mock_summarize):
     result = summarize_all(articles)
     assert all("ai_summary" in a for a in result)
     assert result[0]["ai_summary"] == "Resumen generado por IA."
+
+
+@patch("src.processors.summarizer.anthropic.Anthropic")
+@patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake-key"})
+def test_summarize_all_reuses_single_client(mock_anthropic_class):
+    mock_client = MagicMock()
+    mock_anthropic_class.return_value = mock_client
+    mock_client.messages.create.return_value = MagicMock(
+        content=[MagicMock(text="Resumen corto.")]
+    )
+
+    articles = [SAMPLE_ARTICLE.copy(), SAMPLE_ARTICLE.copy(), SAMPLE_ARTICLE.copy()]
+    summarize_all(articles)
+    mock_anthropic_class.assert_called_once()
+    assert mock_client.messages.create.call_count == 3

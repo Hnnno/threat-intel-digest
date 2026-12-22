@@ -4,9 +4,11 @@ Filtra y clasifica articulos por nivel de severidad
 usando las palabras clave definidas en sources.yaml.
 """
 
-import yaml
 import logging
+import re
 from pathlib import Path
+
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +18,17 @@ SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
 def load_keywords() -> dict:
-    with open(CONFIG_PATH, "r") as f:
-        config = yaml.safe_load(f)
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f) or {}
     return config.get("keywords", {})
+
+
+def _keyword_matches(keyword: str, text: str) -> bool:
+    """Busca la keyword con limites de palabra para evitar falsos positivos."""
+    if not keyword:
+        return False
+    pattern = rf"\b{re.escape(keyword)}\b"
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def classify_article(article: dict, keywords: dict) -> str:
@@ -27,11 +37,11 @@ def classify_article(article: dict, keywords: dict) -> str:
     encontradas en el titulo o resumen.
     Retorna: 'critical', 'high', 'medium' o 'low'.
     """
-    text = (article.get("title", "") + " " + article.get("summary", "")).lower()
+    text = f"{article.get('title', '')} {article.get('summary', '')}"
 
     for level in ["critical", "high", "medium"]:
         for kw in keywords.get(level, []):
-            if kw.lower() in text:
+            if _keyword_matches(kw, text):
                 return level
 
     return "low"

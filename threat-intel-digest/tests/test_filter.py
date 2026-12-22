@@ -3,8 +3,8 @@ test_filter.py
 Tests unitarios para el modulo de filtrado y clasificacion por severidad.
 """
 
-import pytest
 from unittest.mock import patch
+
 from src.processors.filter import classify_article, filter_and_classify
 
 MOCK_KEYWORDS = {
@@ -29,6 +29,14 @@ def test_classify_high(mock_kw):
 @patch("src.processors.filter.load_keywords", return_value=MOCK_KEYWORDS)
 def test_classify_low(mock_kw):
     article = {"title": "Tech company releases new logo", "summary": "Rebranding news."}
+    assert classify_article(article, MOCK_KEYWORDS) == "low"
+
+
+def test_source_does_not_trigger_rce():
+    article = {
+        "title": "Open source project releases update",
+        "summary": "The force of the community helped ship it.",
+    }
     assert classify_article(article, MOCK_KEYWORDS) == "low"
 
 

@@ -11,6 +11,9 @@ __pycache__/
 *.py[cod]
 *.pyo
 
+# Cache local del dashboard
+cache/
+
 # IDE
 .vscode/
 .idea/

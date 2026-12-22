@@ -1,0 +1,116 @@
+"""
+test_telegram_notifier.py
+Tests unitarios para escape HTML, limpieza de RSS y enmascarado de token.
+"""
+
+from unittest.mock import MagicMock, patch
+
+import requests
+
+from src.notifiers.telegram_notifier import build_message, send
+from src.text_utils import mask_telegram_token
+
+
+def test_build_message_escapes_html_fields():
+    articles = [
+        {
+            "title": "<script>alert(1)</script>",
+            "ai_summary": "Resumen con <b>html</b> y & simbolos",
+            "summary": "fallback",
+            "source": "Feed <x>",
+            "url": "https://example.com/?q=<tag>",
+            "severity": "critical",
+        }
+    ]
+    api_data = {
+        "top_abusive_ips": [],
+        "otx_pulses": [
+            {
+                "name": "Pulse <evil>",
+                "url": "https://otx.alienvault.com/pulse/abc",
+                "ioc_count": 2,
+                "author": "a&b",
+            }
+        ],
+    }
+
+    message = build_message(articles, api_data)
+    assert "<script>" not in message
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in message
+    assert "<b>html</b>" not in message
+    assert "Feed &lt;x&gt;" in message
+    assert "Pulse &lt;evil&gt;" in message
+    assert "a&amp;b" in message
+    assert 'href="https://example.com/?q=&lt;tag&gt;"' in message
+
+
+def test_build_message_strips_rss_html_from_summary():
+    articles = [
+        {
+            "title": "Nota",
+            "summary": "<p>Texto <em>limpio</em> del feed</p>",
+            "url": "https://example.com/a",
+            "severity": "high",
+        }
+    ]
+    message = build_message(articles, {})
+    assert "<p>" not in message
+    assert "<em>" not in message
+    assert "Texto limpio del feed" in message
+
+
+def test_build_message_rejects_unsafe_urls():
+    articles = [
+        {
+            "title": "Click me",
+            "summary": "x",
+            "url": "javascript:alert(1)",
+            "severity": "medium",
+        }
+    ]
+    api_data = {
+        "otx_pulses": [
+            {"name": "Bad pulse", "url": "javascript:alert(1)", "ioc_count": 0, "author": "x"}
+        ]
+    }
+    message = build_message(articles, api_data)
+    assert "javascript:" not in message
+    assert "<a href=" not in message
+    assert "Click me" in message
+
+
+def test_mask_telegram_token():
+    token = "123456:ABC-DEF_secret"
+    raw = f"HTTPSConnectionPool: https://api.telegram.org/bot{token}/sendMessage"
+    masked = mask_telegram_token(raw, token)
+    assert token not in masked
+    assert "bot***" in masked
+
+
+@patch.dict(
+    "os.environ",
+    {"TELEGRAM_BOT_TOKEN": "123456:ABC-DEF_secret", "TELEGRAM_CHAT_ID": "42"},
+)
+@patch("src.notifiers.telegram_notifier.requests.post")
+def test_send_logs_error_without_bot_token(mock_post, caplog):
+    token = "123456:ABC-DEF_secret"
+    mock_post.side_effect = requests.RequestException(
+        f"Failed POST https://api.telegram.org/bot{token}/sendMessage"
+    )
+    with caplog.at_level("ERROR"):
+        ok = send([], {})
+    assert ok is False
+    assert token not in caplog.text
+    assert "bot***" in caplog.text
+
+
+@patch.dict(
+    "os.environ",
+    {"TELEGRAM_BOT_TOKEN": "123456:ABC-DEF_secret", "TELEGRAM_CHAT_ID": "42"},
+)
+@patch("src.notifiers.telegram_notifier.requests.post")
+def test_send_success(mock_post):
+    mock_post.return_value = MagicMock(raise_for_status=MagicMock())
+    assert send([], {}) is True
+    payload = mock_post.call_args.kwargs["json"]
+    assert payload["parse_mode"] == "HTML"
