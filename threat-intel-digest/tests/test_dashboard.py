@@ -24,8 +24,11 @@ def test_dashboard_html_does_not_interpolate_untrusted_data():
 
 def test_dashboard_refresh_button_uses_post():
     html = dashboard.DASHBOARD_HTML
-    assert "fetch('/api/refresh', { method: 'POST' })" in html
+    assert "method: 'POST'" in html
+    assert "/api/refresh" in html
     assert "res.status === 401" in html
+    assert "window.prompt" in html
+    assert "DASHBOARD_REFRESH_TOKEN" not in html
 
 
 def test_get_refresh_is_not_allowed():
@@ -82,6 +85,19 @@ def test_load_cached_report_regenerates_corrupt_cache(tmp_path, monkeypatch):
 
     result = dashboard.load_cached_report()
     assert result["generated_at"] == "now"
+
+
+def test_load_cached_report_regenerates_non_utf8_cache(tmp_path, monkeypatch):
+    cache_path = tmp_path / "last_report.json"
+    cache_path.write_bytes(b"\xff\xfe not utf-8")
+    monkeypatch.setattr(dashboard, "CACHE_PATH", cache_path)
+    monkeypatch.setattr(
+        dashboard,
+        "generate_report",
+        lambda: {"generated_at": "rebuilt", "articles": []},
+    )
+    result = dashboard.load_cached_report()
+    assert result["generated_at"] == "rebuilt"
 
 
 def test_api_report_returns_cached_json(tmp_path, monkeypatch):

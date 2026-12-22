@@ -334,13 +334,37 @@ DASHBOARD_HTML = """
             }
         }
 
+        function refreshHeaders(token) {
+            const headers = {};
+            if (token) headers['Authorization'] = 'Bearer ' + token;
+            return headers;
+        }
+
+        async function postRefresh(token) {
+            return fetch('/api/refresh', {
+                method: 'POST',
+                headers: refreshHeaders(token),
+            });
+        }
+
         async function refreshData() {
             const btn = document.getElementById('refresh-btn');
             btn.disabled = true;
             clearError();
             try {
-                const res = await fetch('/api/refresh', { method: 'POST' });
+                let token = sessionStorage.getItem('dashboardRefreshToken') || '';
+                let res = await postRefresh(token);
                 if (res.status === 401) {
+                    token = window.prompt('Token de actualizacion del dashboard') || '';
+                    if (!token) {
+                        showError('No autorizado para actualizar el reporte.');
+                        return;
+                    }
+                    sessionStorage.setItem('dashboardRefreshToken', token);
+                    res = await postRefresh(token);
+                }
+                if (res.status === 401) {
+                    sessionStorage.removeItem('dashboardRefreshToken');
                     showError('No autorizado para actualizar el reporte.');
                     return;
                 }
@@ -420,7 +444,7 @@ def load_cached_report() -> dict:
             if isinstance(data, dict):
                 return data
             logger.warning("Cache con formato inesperado. Regenerando reporte.")
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
             logger.warning("Cache corrupta o ilegible (%s). Regenerando reporte.", e)
     return generate_report()
 

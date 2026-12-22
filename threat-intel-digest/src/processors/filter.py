@@ -23,12 +23,42 @@ def load_keywords() -> dict:
     return config.get("keywords", {})
 
 
+def _inflected_forms(word: str) -> set[str]:
+    """Genera plurales y formas verbales simples sin perder limites de palabra."""
+    forms = {word}
+    lower = word.lower()
+    if lower.endswith("y") and len(word) > 1 and lower[-2] not in "aeiou":
+        forms.add(word[:-1] + "ies")
+        forms.add(word[:-1] + "ied")
+    elif lower.endswith(("s", "x", "z", "ch", "sh")):
+        forms.add(word + "es")
+        forms.add(word + "ed")
+    elif lower.endswith("e"):
+        forms.add(word + "s")
+        forms.add(word + "d")
+    else:
+        forms.add(word + "s")
+        forms.add(word + "ed")
+    return forms
+
+
+def _keyword_forms(keyword: str) -> list[str]:
+    cleaned = keyword.strip()
+    if not cleaned:
+        return []
+    if " " not in cleaned:
+        return sorted(_inflected_forms(cleaned))
+    head, tail = cleaned.rsplit(" ", 1)
+    return [f"{head} {form}" for form in sorted(_inflected_forms(tail))]
+
+
 def _keyword_matches(keyword: str, text: str) -> bool:
     """Busca la keyword con limites de palabra para evitar falsos positivos."""
-    if not keyword:
-        return False
-    pattern = rf"\b{re.escape(keyword)}\b"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    for form in _keyword_forms(keyword):
+        pattern = rf"\b{re.escape(form)}\b"
+        if re.search(pattern, text, re.IGNORECASE):
+            return True
+    return False
 
 
 def classify_article(article: dict, keywords: dict) -> str:

@@ -31,6 +31,10 @@ SHODAN_BASE = "https://api.shodan.io"
 API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 IPV6_RE = re.compile(r"\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b")
+VERSION_CONTEXT_RE = re.compile(
+    r"(?:version|ver\.?|release|build|firmware)\s*[:=]?\s*$",
+    re.IGNORECASE,
+)
 DEFAULT_MAX_IOCS = 5
 
 
@@ -49,22 +53,59 @@ def _is_public_ip(value: str) -> bool:
     )
 
 
+def _max_ioc_enrichment() -> int:
+    raw = os.getenv("MAX_IOC_ENRICHMENT", str(DEFAULT_MAX_IOCS))
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning(
+            "MAX_IOC_ENRICHMENT invalido (%r). Usando %s.",
+            raw,
+            DEFAULT_MAX_IOCS,
+        )
+        return DEFAULT_MAX_IOCS
+    return max(value, 0)
+
+
+def _is_version_like_ipv4(text: str, start: int, end: int) -> bool:
+    """Descarta dotted quads que aparecen como versiones de software."""
+    prefix = text[max(0, start - 24):start]
+    suffix = text[end:end + 2]
+    if suffix.startswith(".") and len(text) > end + 1 and text[end + 1].isdigit():
+        return True
+    if re.search(r"(?:^|[^A-Za-z0-9])[vV]$", prefix):
+        return True
+    return VERSION_CONTEXT_RE.search(prefix) is not None
+
+
 def extract_public_ips(*texts: str | None, limit: int | None = None) -> list[str]:
     """Extrae IPs publicas IPv4/IPv6 de textos, sin duplicados."""
+    if limit is not None and limit <= 0:
+        return []
+
     found: list[str] = []
     seen: set[str] = set()
 
     for text in texts:
         if not text:
             continue
-        candidates = IPV4_RE.findall(str(text)) + IPV6_RE.findall(str(text))
-        for candidate in candidates:
+        raw = str(text)
+        matches: list[tuple[int, int, str, bool]] = []
+        for match in IPV4_RE.finditer(raw):
+            matches.append((match.start(), match.end(), match.group(), True))
+        for match in IPV6_RE.finditer(raw):
+            matches.append((match.start(), match.end(), match.group(), False))
+        matches.sort(key=lambda item: item[0])
+
+        for start, end, candidate, is_ipv4 in matches:
             if candidate in seen or not _is_public_ip(candidate):
                 continue
-            seen.add(candidate)
-            found.append(candidate)
+            if is_ipv4 and _is_version_like_ipv4(raw, start, end):
+                continue
             if limit is not None and len(found) >= limit:
                 return found
+            seen.add(candidate)
+            found.append(candidate)
 
     return found
 
@@ -316,7 +357,7 @@ def collect_all(articles: list[dict] | None = None) -> dict:
     """
     top_ips = get_top_abusive_ips(limit=5)
     otx_pulses = get_otx_latest_pulses(limit=5)
-    max_iocs = int(os.getenv("MAX_IOC_ENRICHMENT", str(DEFAULT_MAX_IOCS)))
+    max_iocs = _max_ioc_enrichment()
     candidate_ips = _collect_candidate_ips(articles, otx_pulses, limit=max_iocs)
     enriched_iocs = enrich_public_ips(candidate_ips)
 

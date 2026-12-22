@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from src.collectors.api_collector import (
+    _max_ioc_enrichment,
     collect_all,
     extract_public_ips,
     get_abuseipdb_report,
@@ -165,6 +166,28 @@ def test_extract_public_ips_skips_private_and_loopback():
     text = "Hosts 8.8.8.8, 127.0.0.1, 10.0.0.5, 192.168.1.1 and 1.1.1.1"
     ips = extract_public_ips(text)
     assert ips == ["8.8.8.8", "1.1.1.1"]
+
+
+def test_extract_public_ips_respects_nonpositive_limit():
+    text = "Hosts 8.8.8.8 and 1.1.1.1"
+    assert extract_public_ips(text, limit=0) == []
+    assert extract_public_ips(text, limit=-3) == []
+    assert extract_public_ips(text, limit=1) == ["8.8.8.8"]
+
+
+def test_extract_public_ips_skips_version_like_quads():
+    text = "Fixed in version 2.4.62.1 and v1.8.0.1; C2 at 8.8.8.8"
+    assert extract_public_ips(text) == ["8.8.8.8"]
+
+
+@patch.dict("os.environ", {"MAX_IOC_ENRICHMENT": "not-a-number"})
+def test_invalid_max_ioc_enrichment_falls_back():
+    assert _max_ioc_enrichment() == 5
+
+
+@patch.dict("os.environ", {"MAX_IOC_ENRICHMENT": "0"})
+def test_zero_max_ioc_enrichment():
+    assert _max_ioc_enrichment() == 0
 
 
 @patch("src.collectors.api_collector.requests.get")

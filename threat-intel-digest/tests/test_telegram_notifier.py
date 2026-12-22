@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from src.notifiers.telegram_notifier import build_message, send
+from src.notifiers.telegram_notifier import build_message, send, split_html_message
 from src.text_utils import mask_telegram_token
 
 
@@ -77,6 +77,22 @@ def test_build_message_rejects_unsafe_urls():
     assert "javascript:" not in message
     assert "<a href=" not in message
     assert "Click me" in message
+
+
+def test_split_html_message_does_not_break_tags_or_entities():
+    link = '<a href="https://example.com/very/long/path">Title &amp; more</a>'
+    message = ("linea segura\n" * 200) + link + ("\notra linea" * 200)
+    chunks = split_html_message(message, limit=120)
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 120 for chunk in chunks)
+    joined = "\n".join(chunks)
+    assert "<a href=" in joined
+    for chunk in chunks:
+        assert chunk.count("<") == chunk.count(">")
+        assert not chunk.endswith("&")
+        assert not chunk.endswith("&am")
+        if "<a " in chunk:
+            assert "</a>" in chunk
 
 
 def test_mask_telegram_token():

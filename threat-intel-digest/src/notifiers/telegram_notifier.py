@@ -31,6 +31,59 @@ SEVERITY_LABELS = {
     "high": "[ALTO]",
     "medium": "[MEDIO]",
 }
+TELEGRAM_MAX_LEN = 4096
+
+
+def _safe_html_cut(text: str, limit: int) -> int:
+    """Elige un corte que no parta etiquetas HTML ni entidades."""
+    cut = min(limit, len(text))
+    window = text[:cut]
+
+    last_lt = window.rfind("<")
+    last_gt = window.rfind(">")
+    if last_lt > last_gt:
+        cut = last_lt
+
+    window = text[:cut]
+    last_amp = window.rfind("&")
+    last_semi = window.rfind(";")
+    if last_amp > last_semi:
+        cut = last_amp
+
+    prefix = text[:cut]
+    for tag in ("a", "b"):
+        last_open = prefix.rfind(f"<{tag}")
+        last_close = prefix.rfind(f"</{tag}>")
+        if last_open > last_close:
+            cut = last_open
+
+    if cut <= 0:
+        return min(limit, len(text))
+    return cut
+
+
+def split_html_message(message: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
+    """Parte un mensaje HTML respetando el limite de Telegram."""
+    if len(message) <= limit:
+        return [message]
+
+    chunks: list[str] = []
+    remaining = message
+    while remaining:
+        if len(remaining) <= limit:
+            chunks.append(remaining)
+            break
+        cut = _safe_html_cut(remaining, limit)
+        newline = remaining.rfind("\n", 0, cut)
+        if newline >= limit // 2:
+            cut = newline + 1
+        chunk = remaining[:cut].rstrip("\n")
+        if not chunk:
+            chunk = remaining[:limit]
+            cut = len(chunk)
+        chunks.append(chunk)
+        remaining = remaining[cut:].lstrip("\n")
+    return chunks
 
 
 def _article_summary(article: dict) -> str:
@@ -144,7 +197,7 @@ def send(articles: list[dict], api_data: dict) -> bool:
     message = build_message(articles, api_data)
 
     # Telegram tiene un limite de 4096 caracteres por mensaje
-    chunks = [message[i:i + 4096] for i in range(0, len(message), 4096)]
+    chunks = split_html_message(message)
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
 

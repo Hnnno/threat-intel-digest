@@ -40,6 +40,21 @@ def test_source_does_not_trigger_rce():
     assert classify_article(article, MOCK_KEYWORDS) == "low"
 
 
+def test_inflected_keywords_still_match():
+    assert classify_article(
+        {"title": "New vulnerabilities disclosed", "summary": ""},
+        MOCK_KEYWORDS,
+    ) == "high"
+    assert classify_article(
+        {"title": "Vendor patched the bug", "summary": "CISA advisories released"},
+        MOCK_KEYWORDS,
+    ) == "medium"
+    assert classify_article(
+        {"title": "Multiple data breaches reported", "summary": ""},
+        {"high": ["data breach"]},
+    ) == "high"
+
+
 @patch("src.processors.filter.load_keywords", return_value=MOCK_KEYWORDS)
 def test_filter_removes_low_severity(mock_kw):
     articles = [
