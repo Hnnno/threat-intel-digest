@@ -59,6 +59,14 @@ def test_build_message_strips_rss_html_from_summary():
     assert "Texto limpio del feed" in message
 
 
+def test_html_link_treats_none_as_empty():
+    from src.notifiers.telegram_notifier import _html_link
+
+    rendered = _html_link("https://example.com", None)
+    assert rendered == '<a href="https://example.com"></a>'
+    assert "None" not in rendered
+
+
 def test_build_message_rejects_unsafe_urls():
     articles = [
         {

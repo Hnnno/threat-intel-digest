@@ -138,8 +138,8 @@ def _article_summary(article: dict) -> str:
     return strip_html(raw)
 
 
-def _html_link(url: str | None, text: str) -> str:
-    safe_text = escape_html(" ".join(str(text).split()))
+def _html_link(url: str | None, text: str | None) -> str:
+    safe_text = escape_html(" ".join(str(text or "").split()))
     if is_safe_http_url(url):
         return f'<a href="{escape_html(url)}">{safe_text}</a>'
     return safe_text
