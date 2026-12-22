@@ -5,33 +5,40 @@ en el navegador. Sirve el ultimo reporte generado en formato HTML.
 
 Uso:
     python src/dashboard.py
-    Luego abri http://localhost:5000 en tu navegador.
+    Luego abri http://127.0.0.1:5000 en tu navegador.
 
 Requiere:
     pip install flask
 """
 
-import os
+from __future__ import annotations
+
 import json
 import logging
+import os
+import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from flask import Flask, render_template_string, jsonify
+
 from dotenv import load_dotenv
+from flask import Flask, jsonify, render_template_string, request
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = Path(__file__).resolve().parent
+load_dotenv(PROJECT_ROOT / ".env")
 
-# Importaciones del pipeline
-import sys
-sys.path.insert(0, str(Path(__file__).parent))
-from collectors import rss_collector, api_collector
-from processors import filter as article_filter, summarizer
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from collectors import api_collector, rss_collector  # noqa: E402
+from processors import filter as article_filter  # noqa: E402
+from processors import summarizer  # noqa: E402
 
 app = Flask(__name__)
 logger = logging.getLogger(__name__)
 
-CACHE_PATH = Path(__file__).parent.parent / "cache" / "last_report.json"
-CACHE_PATH.parent.mkdir(exist_ok=True)
+CACHE_PATH = PROJECT_ROOT / "cache" / "last_report.json"
 
 DASHBOARD_HTML = """
 <!DOCTYPE html>
@@ -153,85 +160,227 @@ DASHBOARD_HTML = """
             float: right;
         }
         .refresh-btn:hover { background: #30363d; }
+        .refresh-btn:disabled { opacity: 0.6; cursor: wait; }
         .empty { color: #8b949e; font-size: 0.8rem; font-style: italic; }
         .full-width { grid-column: 1 / -1; }
+        .error-banner {
+            display: none;
+            background: #3d1a1a;
+            color: #f85149;
+            border: 1px solid #f85149;
+            border-radius: 4px;
+            padding: 0.6rem 0.8rem;
+            margin-bottom: 1rem;
+            font-size: 0.8rem;
+        }
     </style>
 </head>
 <body>
     <header>
         <h1>THREAT INTEL DIGEST</h1>
         <p>Ultima actualizacion: <span id="last-update">Cargando...</span></p>
-        <button class="refresh-btn" onclick="loadData()">Actualizar</button>
+        <button class="refresh-btn" id="refresh-btn" type="button">Actualizar</button>
     </header>
 
+    <div class="error-banner" id="error-banner"></div>
     <div class="stat-bar" id="stats"></div>
-
     <div class="grid" id="content"></div>
 
     <script>
-        async function loadData() {
-            const res = await fetch('/api/report');
-            const data = await res.json();
+        const ALLOWED_SEVERITIES = ['critical', 'high', 'medium'];
 
-            document.getElementById('last-update').textContent = data.generated_at || 'Desconocido';
-
-            const articles = data.articles || [];
-            const ips      = data.top_abusive_ips || [];
-            const pulses   = data.otx_pulses || [];
-
-            const critical = articles.filter(a => a.severity === 'critical').length;
-            const high     = articles.filter(a => a.severity === 'high').length;
-            const medium   = articles.filter(a => a.severity === 'medium').length;
-
-            document.getElementById('stats').innerHTML = `
-                <div class="stat"><div class="value">${critical}</div><div class="label">Criticos</div></div>
-                <div class="stat"><div class="value">${high}</div><div class="label">Altos</div></div>
-                <div class="stat"><div class="value">${medium}</div><div class="label">Medios</div></div>
-                <div class="stat"><div class="value">${ips.length}</div><div class="label">IPs abusivas</div></div>
-                <div class="stat"><div class="value">${pulses.length}</div><div class="label">Pulsos OTX</div></div>
-            `;
-
-            const articlesHtml = articles.length === 0
-                ? '<p class="empty">No se encontraron articulos relevantes.</p>'
-                : articles.map(a => `
-                    <div class="article ${a.severity}">
-                        <span class="badge ${a.severity}">${a.severity}</span>
-                        <a href="${a.url}" target="_blank">${a.title}</a>
-                        <p>${a.ai_summary || a.summary || ''}</p>
-                    </div>`).join('');
-
-            const ipsHtml = ips.length === 0
-                ? '<p class="empty">No hay datos de AbuseIPDB.</p>'
-                : ips.map(ip => `
-                    <div class="ip-row">
-                        <span class="ip-addr">${ip.ip}</span>
-                        <span class="ip-meta">Score: ${ip.abuse_confidence_score} | ${ip.country} | ${ip.total_reports} reportes</span>
-                    </div>`).join('');
-
-            const pulsesHtml = pulses.length === 0
-                ? '<p class="empty">No hay datos de AlienVault OTX.</p>'
-                : pulses.map(p => `
-                    <div class="pulse-row">
-                        <a href="${p.url}" target="_blank">${p.name}</a>
-                        <div class="pulse-meta">IOCs: ${p.ioc_count} | Autor: ${p.author}</div>
-                    </div>`).join('');
-
-            document.getElementById('content').innerHTML = `
-                <div class="panel full-width">
-                    <h2>Articulos por severidad</h2>
-                    ${articlesHtml}
-                </div>
-                <div class="panel">
-                    <h2>IPs mas reportadas — AbuseIPDB</h2>
-                    ${ipsHtml}
-                </div>
-                <div class="panel">
-                    <h2>Campanas recientes — AlienVault OTX</h2>
-                    ${pulsesHtml}
-                </div>
-            `;
+        function showError(message) {
+            const banner = document.getElementById('error-banner');
+            banner.textContent = message;
+            banner.style.display = 'block';
         }
 
+        function clearError() {
+            const banner = document.getElementById('error-banner');
+            banner.textContent = '';
+            banner.style.display = 'none';
+        }
+
+        function isSafeHttpUrl(url) {
+            if (!url || typeof url !== 'string') return false;
+            try {
+                const parsed = new URL(url);
+                return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+            } catch (err) {
+                return false;
+            }
+        }
+
+        function safeSeverity(severity) {
+            return ALLOWED_SEVERITIES.includes(severity) ? severity : 'medium';
+        }
+
+        function makeEl(tag, className, text) {
+            const node = document.createElement(tag);
+            if (className) node.className = className;
+            if (text !== undefined && text !== null) node.textContent = String(text);
+            return node;
+        }
+
+        function makeSafeLink(url, text) {
+            if (isSafeHttpUrl(url)) {
+                const link = document.createElement('a');
+                link.href = url;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.textContent = text || url;
+                return link;
+            }
+            return makeEl('span', null, text || '');
+        }
+
+        function renderStats(articles, ips, pulses) {
+            const stats = document.getElementById('stats');
+            stats.replaceChildren();
+            const counts = [
+                [articles.filter(a => a.severity === 'critical').length, 'Criticos'],
+                [articles.filter(a => a.severity === 'high').length, 'Altos'],
+                [articles.filter(a => a.severity === 'medium').length, 'Medios'],
+                [ips.length, 'IPs abusivas'],
+                [pulses.length, 'Pulsos OTX'],
+            ];
+            counts.forEach(([value, label]) => {
+                const card = makeEl('div', 'stat');
+                card.appendChild(makeEl('div', 'value', value));
+                card.appendChild(makeEl('div', 'label', label));
+                stats.appendChild(card);
+            });
+        }
+
+        function renderArticles(articles) {
+            const panel = makeEl('div', 'panel full-width');
+            panel.appendChild(makeEl('h2', null, 'Articulos por severidad'));
+            if (!articles.length) {
+                panel.appendChild(makeEl('p', 'empty', 'No se encontraron articulos relevantes.'));
+                return panel;
+            }
+            articles.forEach(article => {
+                const severity = safeSeverity(article.severity);
+                const card = makeEl('div', 'article ' + severity);
+                card.appendChild(makeEl('span', 'badge ' + severity, severity));
+                card.appendChild(makeSafeLink(article.url, article.title || 'Sin titulo'));
+                card.appendChild(makeEl('p', null, article.ai_summary || article.summary || ''));
+                panel.appendChild(card);
+            });
+            return panel;
+        }
+
+        function renderIps(ips) {
+            const panel = makeEl('div', 'panel');
+            panel.appendChild(makeEl('h2', null, 'IPs mas reportadas — AbuseIPDB'));
+            if (!ips.length) {
+                panel.appendChild(makeEl('p', 'empty', 'No hay datos de AbuseIPDB.'));
+                return panel;
+            }
+            ips.forEach(ip => {
+                const row = makeEl('div', 'ip-row');
+                row.appendChild(makeEl('span', 'ip-addr', ip.ip || ''));
+                const meta = 'Score: ' + (ip.abuse_confidence_score ?? '') +
+                    ' | ' + (ip.country || '') +
+                    ' | ' + (ip.total_reports ?? '') + ' reportes';
+                row.appendChild(makeEl('span', 'ip-meta', meta));
+                panel.appendChild(row);
+            });
+            return panel;
+        }
+
+        function renderPulses(pulses) {
+            const panel = makeEl('div', 'panel');
+            panel.appendChild(makeEl('h2', null, 'Campanas recientes — AlienVault OTX'));
+            if (!pulses.length) {
+                panel.appendChild(makeEl('p', 'empty', 'No hay datos de AlienVault OTX.'));
+                return panel;
+            }
+            pulses.forEach(pulse => {
+                const row = makeEl('div', 'pulse-row');
+                row.appendChild(makeSafeLink(pulse.url, pulse.name || 'Sin nombre'));
+                const meta = 'IOCs: ' + (pulse.ioc_count ?? 0) + ' | Autor: ' + (pulse.author || '');
+                row.appendChild(makeEl('div', 'pulse-meta', meta));
+                panel.appendChild(row);
+            });
+            return panel;
+        }
+
+        async function loadData() {
+            clearError();
+            try {
+                const res = await fetch('/api/report');
+                if (!res.ok) {
+                    showError('No se pudo cargar el reporte.');
+                    return;
+                }
+                const data = await res.json();
+                document.getElementById('last-update').textContent = data.generated_at || 'Desconocido';
+
+                const articles = data.articles || [];
+                const ips = data.top_abusive_ips || [];
+                const pulses = data.otx_pulses || [];
+
+                renderStats(articles, ips, pulses);
+
+                const content = document.getElementById('content');
+                content.replaceChildren(
+                    renderArticles(articles),
+                    renderIps(ips),
+                    renderPulses(pulses)
+                );
+            } catch (err) {
+                showError('Error de red al cargar el reporte.');
+            }
+        }
+
+        function refreshHeaders(token) {
+            const headers = {};
+            if (token) headers['Authorization'] = 'Bearer ' + token;
+            return headers;
+        }
+
+        async function postRefresh(token) {
+            return fetch('/api/refresh', {
+                method: 'POST',
+                headers: refreshHeaders(token),
+            });
+        }
+
+        async function refreshData() {
+            const btn = document.getElementById('refresh-btn');
+            btn.disabled = true;
+            clearError();
+            try {
+                let token = sessionStorage.getItem('dashboardRefreshToken') || '';
+                let res = await postRefresh(token);
+                if (res.status === 401) {
+                    token = window.prompt('Token de actualizacion del dashboard') || '';
+                    if (!token) {
+                        showError('No autorizado para actualizar el reporte.');
+                        return;
+                    }
+                    sessionStorage.setItem('dashboardRefreshToken', token);
+                    res = await postRefresh(token);
+                }
+                if (res.status === 401) {
+                    sessionStorage.removeItem('dashboardRefreshToken');
+                    showError('No autorizado para actualizar el reporte.');
+                    return;
+                }
+                if (!res.ok) {
+                    showError('No se pudo actualizar el reporte.');
+                    return;
+                }
+                await loadData();
+            } catch (err) {
+                showError('Error de red al actualizar el reporte.');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        document.getElementById('refresh-btn').addEventListener('click', refreshData);
         loadData();
     </script>
 </body>
@@ -239,38 +388,79 @@ DASHBOARD_HTML = """
 """
 
 
+def _atomic_write_json(path: Path, data: dict) -> None:
+    """Escribe JSON de forma atomica usando un temporal en el mismo directorio."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=".last_report.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def generate_report() -> dict:
     """
     Ejecuta el pipeline y guarda el resultado en cache.
     Retorna el reporte como diccionario.
     """
-    rss_articles      = rss_collector.collect_all()
-    api_data          = api_collector.collect_all()
-    relevant          = article_filter.filter_and_classify(rss_articles)
-    summarized        = summarizer.summarize_all(relevant)
+    rss_articles = rss_collector.collect_all()
+    api_data = api_collector.collect_all(rss_articles)
+    relevant = article_filter.filter_and_classify(rss_articles)
+    summarized = summarizer.summarize_all(relevant)
 
     report = {
-        "generated_at":    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "articles":        summarized,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "articles": summarized,
         "top_abusive_ips": api_data.get("top_abusive_ips", []),
-        "otx_pulses":      api_data.get("otx_pulses", []),
+        "otx_pulses": api_data.get("otx_pulses", []),
+        "enriched_iocs": api_data.get("enriched_iocs", []),
     }
 
-    with open(CACHE_PATH, "w") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-
+    _atomic_write_json(CACHE_PATH, report)
     return report
 
 
 def load_cached_report() -> dict:
     """
     Carga el ultimo reporte desde cache si existe.
-    Si no existe, genera uno nuevo.
+    Si no existe o esta corrupto, genera uno nuevo.
     """
     if CACHE_PATH.exists():
-        with open(CACHE_PATH) as f:
-            return json.load(f)
+        try:
+            with open(CACHE_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            logger.warning("Cache con formato inesperado. Regenerando reporte.")
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+            logger.warning("Cache corrupta o ilegible (%s). Regenerando reporte.", e)
     return generate_report()
+
+
+def _refresh_authorized() -> bool:
+    expected = os.getenv("DASHBOARD_REFRESH_TOKEN")
+    if not expected:
+        return True
+
+    auth_header = request.headers.get("Authorization", "")
+    api_token = request.headers.get("X-API-Token", "")
+    if auth_header.startswith("Bearer ") and auth_header[7:] == expected:
+        return True
+    if api_token == expected:
+        return True
+    return False
 
 
 @app.route("/")
@@ -283,13 +473,20 @@ def api_report():
     return jsonify(load_cached_report())
 
 
-@app.route("/api/refresh")
+@app.route("/api/refresh", methods=["POST"])
 def api_refresh():
+    if not _refresh_authorized():
+        return jsonify({"status": "error", "message": "unauthorized"}), 401
     report = generate_report()
     return jsonify({"status": "ok", "generated_at": report["generated_at"]})
 
 
+def main() -> None:
+    host = os.getenv("DASHBOARD_HOST", "127.0.0.1")
+    port = int(os.getenv("DASHBOARD_PORT", "5000"))
+    logger.info(f"Dashboard disponible en http://{host}:{port}")
+    app.run(host=host, port=port, debug=False)
+
+
 if __name__ == "__main__":
-    port = int(os.getenv("DASHBOARD_PORT", 5000))
-    logger.info(f"Dashboard disponible en http://localhost:{port}")
-    app.run(host="0.0.0.0", port=port, debug=False)
+    main()

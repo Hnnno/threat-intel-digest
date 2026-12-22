@@ -4,14 +4,27 @@ Resume articulos de ciberseguridad usando Claude (Anthropic API).
 Extrae los puntos criticos de cada item de forma concisa.
 """
 
-import os
+from __future__ import annotations
+
 import logging
+import os
+
 import anthropic
 
 logger = logging.getLogger(__name__)
 
 
-def summarize_article(article: dict) -> str:
+def _build_client() -> anthropic.Anthropic | None:
+    api_key = os.getenv("ANTHROPIC_API_KEY")
+    if not api_key:
+        return None
+    return anthropic.Anthropic(api_key=api_key)
+
+
+def summarize_article(
+    article: dict,
+    client: anthropic.Anthropic | None = None,
+) -> str:
     """
     Recibe un articulo y retorna un resumen de 2-3 oraciones
     enfocado en el impacto de seguridad y acciones recomendadas.
@@ -21,7 +34,10 @@ def summarize_article(article: dict) -> str:
         logger.warning("ANTHROPIC_API_KEY no configurada. Usando resumen original.")
         return article.get("summary", "Sin resumen disponible.")
 
-    client = anthropic.Anthropic(api_key=api_key)
+    if client is None:
+        client = _build_client()
+    if client is None:
+        return article.get("summary", "Sin resumen disponible.")
 
     prompt = f"""Eres un analista de ciberseguridad. Resume el siguiente articulo en 2-3 oraciones claras y concisas.
 Enfocate en: que sistema o software esta afectado, cual es el riesgo concreto, y si hay alguna accion recomendada.
@@ -46,8 +62,10 @@ Contenido: {article.get('summary', '')}"""
 def summarize_all(articles: list[dict]) -> list[dict]:
     """
     Agrega un campo 'ai_summary' a cada articulo con el resumen generado por IA.
+    Reutiliza una unica instancia del cliente Anthropic por ejecucion.
     """
+    client = _build_client()
     for article in articles:
-        article["ai_summary"] = summarize_article(article)
+        article["ai_summary"] = summarize_article(article, client=client)
         logger.debug(f"Resumido: {article['title']}")
     return articles

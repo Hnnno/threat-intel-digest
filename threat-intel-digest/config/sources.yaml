@@ -30,3 +30,5 @@ keywords:
 
 max_items_per_feed: 10
 max_age_hours: 24
+# Si es true, se incluyen entradas RSS sin fecha de publicacion.
+include_undated: false

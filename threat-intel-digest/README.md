@@ -15,9 +15,10 @@ Revisar manualmente cada fuente todos los días es ineficiente y propenso a omis
 ## Qué hace exactamente
 
 1. **Recopila** artículos y alertas desde feeds RSS de fuentes especializadas en ciberseguridad
-2. **Consulta** APIs de threat intelligence para enriquecer la información con IOCs, reputación de IPs y hashes maliciosos
-3. **Resume** el contenido usando un modelo de lenguaje (LLM), extrayendo los puntos críticos de cada ítem
-4. **Entrega** un reporte diario consolidado vía email o Telegram
+2. **Consulta** APIs de threat intelligence para enriquecer la información con pulsos OTX, reputación de IPs y datos de Shodan
+3. **Extrae** IPs públicas de artículos y pulsos, y las enriquece con VirusTotal, AbuseIPDB y Shodan cuando hay API keys
+4. **Resume** el contenido usando un modelo de lenguaje (LLM), extrayendo los puntos críticos de cada ítem
+5. **Entrega** un reporte diario consolidado vía email o Telegram
 
 ---
 
@@ -32,14 +33,18 @@ Revisar manualmente cada fuente todos los días es ineficiente y propenso a omis
 | [BleepingComputer](https://bleepingcomputer.com) | Vulnerabilidades, ransomware y malware |
 | [CISA Alerts](https://www.cisa.gov/news-events/cybersecurity-advisories) | Advisories oficiales del gobierno de EE.UU. |
 
+Los feeds se descargan con `requests` (timeout 15s) y se parsean con `feedparser`. Los resúmenes se limpian de HTML, las entradas sin fecha se descartan por defecto (`include_undated` en `config/sources.yaml`) y los artículos se deduplican por URL o título.
+
 ### APIs de Threat Intelligence
 
 | API | Uso |
 |---|---|
-| [VirusTotal](https://virustotal.com) | Analisis de hashes, IPs y dominios maliciosos |
-| [AbuseIPDB](https://abuseipdb.com) | Reputacion y reporte de IPs abusivas |
+| [VirusTotal](https://virustotal.com) | Reputacion de IPs publicas extraidas de articulos y pulsos |
+| [AbuseIPDB](https://abuseipdb.com) | Blacklist de IPs abusivas y consulta puntual de IPs |
 | [AlienVault OTX](https://otx.alienvault.com) | Pulsos de threat intelligence con IOCs |
-| [Shodan](https://shodan.io) | Informacion de puertos y servicios expuestos por IP |
+| [Shodan](https://shodan.io) | Puertos, servicios y organizacion de IPs publicas |
+
+El enriquecimiento de IOCs esta limitado (`MAX_IOC_ENRICHMENT`, por defecto 5) para respetar rate limits. Solo se consultan APIs cuya key este configurada.
 
 ---
 
@@ -47,14 +52,13 @@ Revisar manualmente cada fuente todos los días es ineficiente y propenso a omis
 
 - **Python 3.10+**
 - `feedparser` — parseo de RSS feeds
-- `requests` — consumo de APIs REST
+- `requests` — descarga de feeds y consumo de APIs REST (Telegram y Shodan incluidos)
 - `anthropic` — resumen con LLM (Claude)
 - `smtplib` — envio de reportes por email
-- `python-telegram-bot` — envio de reportes por Telegram
 - `schedule` — ejecucion periodica automatizada
 - `python-dotenv` — manejo seguro de credenciales
 - `flask` — dashboard web opcional
-- `shodan` — cliente oficial de Shodan
+- `pytest` / `ruff` — tests y lint
 
 ---
 
@@ -72,19 +76,19 @@ threat-intel-digest/
 │   ├── notifiers/
 │   │   ├── email_notifier.py      # Envia reporte por email
 │   │   └── telegram_notifier.py   # Envia reporte por Telegram
+│   ├── text_utils.py              # Limpieza HTML, escape y validacion de URLs
 │   ├── main.py                    # Orquestador principal
 │   └── dashboard.py               # Dashboard web opcional (Flask)
 ├── config/
 │   └── sources.yaml               # Lista de feeds y APIs configurables
 ├── tests/
-│   ├── test_rss_collector.py
-│   ├── test_api_collector.py
-│   └── test_summarizer.py
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt
 └── README.md
 ```
+
+El repositorio Git es [Hnnno/threat-intel-digest](https://github.com/Hnnno/threat-intel-digest). El codigo vive en la subcarpeta `threat-intel-digest/`.
 
 ---
 
@@ -93,8 +97,8 @@ threat-intel-digest/
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/tu-usuario/threat-intel-digest.git
-cd threat-intel-digest
+git clone https://github.com/Hnnno/threat-intel-digest.git
+cd threat-intel-digest/threat-intel-digest
 ```
 
 ### 2. Crear y activar entorno virtual
@@ -125,12 +129,17 @@ Edita `.env` con tus datos:
 # API Keys
 VIRUSTOTAL_API_KEY=tu_api_key
 ABUSEIPDB_API_KEY=tu_api_key
+OTX_API_KEY=tu_api_key
+SHODAN_API_KEY=tu_api_key
 ANTHROPIC_API_KEY=tu_api_key
 
 # Email (si usas Gmail, activa "contrasenas de aplicacion")
 EMAIL_SENDER=tu_email@gmail.com
 EMAIL_PASSWORD=tu_contrasena_de_aplicacion
 EMAIL_RECIPIENT=destino@email.com
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USE_SSL=true
 
 # Telegram
 TELEGRAM_BOT_TOKEN=tu_bot_token
@@ -138,9 +147,14 @@ TELEGRAM_CHAT_ID=tu_chat_id
 
 # Scheduler
 SCHEDULE_TIME=08:00
+
+# Dashboard
+DASHBOARD_HOST=127.0.0.1
+DASHBOARD_PORT=5000
+DASHBOARD_REFRESH_TOKEN=
 ```
 
-**Nunca subas el archivo `.env` a GitHub.** Ya esta incluido en el `.gitignore`.
+**Nunca subas el archivo `.env` a GitHub.** Ya esta incluido en el `.gitignore`. El pipeline carga `.env` desde la raiz del proyecto, no desde el directorio de trabajo.
 
 ---
 
@@ -152,13 +166,15 @@ SCHEDULE_TIME=08:00
 python src/main.py
 ```
 
+Si el pipeline falla, el proceso termina con codigo de salida distinto de 0.
+
 ### Programar ejecucion diaria
 
 ```bash
 python src/main.py --scheduled
 ```
 
-El proceso corre en segundo plano y envia el reporte todos los dias a la hora definida en `SCHEDULE_TIME`.
+El proceso corre en segundo plano y envia el reporte todos los dias a la hora definida en `SCHEDULE_TIME` (`HH:MM`). Un fallo puntual se registra y el loop continua.
 
 ---
 
@@ -168,9 +184,24 @@ El proceso corre en segundo plano y envia el reporte todos los dias a la hora de
 python src/dashboard.py
 ```
 
-Abri http://localhost:5000 en tu navegador. El dashboard muestra articulos por severidad,
-IPs mas reportadas y pulsos de AlienVault OTX en tiempo real.
-Para cambiar el puerto, agrega `DASHBOARD_PORT=8080` en tu `.env`.
+Por defecto escucha en `http://127.0.0.1:5000`. El dashboard muestra articulos por severidad, IPs mas reportadas y pulsos de AlienVault OTX.
+
+- `DASHBOARD_HOST` y `DASHBOARD_PORT` cambian la interfaz y el puerto.
+- El boton **Actualizar** llama a `POST /api/refresh`.
+- Si defines `DASHBOARD_REFRESH_TOKEN`, ese endpoint exige `Authorization: Bearer <token>` o `X-API-Token`.
+
+---
+
+## Tests y lint
+
+Desde `threat-intel-digest/`:
+
+```bash
+ruff check .
+pytest -q
+```
+
+El workflow de GitHub Actions en `.github/workflows/ci.yml` ejecuta ambos comandos.
 
 ---
 
@@ -210,6 +241,7 @@ Items procesados: 47 | Relevantes: 3 | Tiempo: 12s
 - [x] Tests unitarios para todos los modulos
 - [x] Soporte para mas fuentes (AlienVault OTX, Shodan)
 - [x] Dashboard web opcional
+- [x] Enriquecimiento de IPs publicas extraidas de articulos y pulsos
 
 ---
 
@@ -218,6 +250,9 @@ Items procesados: 47 | Relevantes: 3 | Tiempo: 12s
 - Las credenciales se manejan exclusivamente mediante variables de entorno
 - Ninguna API key o contraseña se almacena en el codigo fuente
 - El archivo `.env` esta excluido del control de versiones via `.gitignore`
+- Telegram y el email escapan el contenido HTML y solo enlazan URLs `http`/`https`
+- El dashboard construye el DOM con `textContent` y escucha en localhost por defecto
+- Los errores de Telegram y Shodan enmascaran tokens y API keys antes de loguearse
 
 ---
 
