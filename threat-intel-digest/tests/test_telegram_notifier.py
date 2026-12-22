@@ -79,6 +79,20 @@ def test_build_message_rejects_unsafe_urls():
     assert "Click me" in message
 
 
+def test_split_html_message_keeps_anchor_closed_across_newline():
+    title = "Line one\nLine two with a long continuation"
+    message = (
+        ("padding text\n" * 8)
+        + f'<a href="https://example.com/path">{title}</a>'
+        + ("\nmore text" * 20)
+    )
+    chunks = split_html_message(message, limit=80)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.count("<a ") == chunk.count("</a>")
+        assert chunk.count("<") == chunk.count(">")
+
+
 def test_split_html_message_does_not_break_tags_or_entities():
     link = '<a href="https://example.com/very/long/path">Title &amp; more</a>'
     message = ("linea segura\n" * 200) + link + ("\notra linea" * 200)

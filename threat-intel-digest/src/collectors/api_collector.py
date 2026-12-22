@@ -32,7 +32,7 @@ API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 IPV6_RE = re.compile(r"\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b")
 VERSION_CONTEXT_RE = re.compile(
-    r"(?:version|ver\.?|release|build|firmware)\s*[:=]?\s*$",
+    r"(?<![A-Za-z0-9])(?:version|ver\.?|release|build|firmware)\s*[:=]?\s*$",
     re.IGNORECASE,
 )
 DEFAULT_MAX_IOCS = 5
@@ -69,7 +69,7 @@ def _max_ioc_enrichment() -> int:
 
 def _is_version_like_ipv4(text: str, start: int, end: int) -> bool:
     """Descarta dotted quads que aparecen como versiones de software."""
-    prefix = text[max(0, start - 24):start]
+    prefix = text[:start]
     suffix = text[end:end + 2]
     if suffix.startswith(".") and len(text) > end + 1 and text[end + 1].isdigit():
         return True

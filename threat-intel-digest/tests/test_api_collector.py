@@ -180,6 +180,11 @@ def test_extract_public_ips_skips_version_like_quads():
     assert extract_public_ips(text) == ["8.8.8.8"]
 
 
+def test_extract_public_ips_keeps_ips_after_server_or_over():
+    assert extract_public_ips("C2 server 8.8.8.8 observed") == ["8.8.8.8"]
+    assert extract_public_ips("traffic over 1.1.1.1") == ["1.1.1.1"]
+
+
 @patch.dict("os.environ", {"MAX_IOC_ENRICHMENT": "not-a-number"})
 def test_invalid_max_ioc_enrichment_falls_back():
     assert _max_ioc_enrichment() == 5

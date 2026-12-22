@@ -35,7 +35,7 @@ TELEGRAM_MAX_LEN = 4096
 
 
 def _safe_html_cut(text: str, limit: int) -> int:
-    """Elige un corte que no parta etiquetas HTML ni entidades."""
+    """Elige un corte que no parta etiquetas HTML ni entidades. 0 si no hay corte seguro."""
     cut = min(limit, len(text))
     window = text[:cut]
 
@@ -57,9 +57,36 @@ def _safe_html_cut(text: str, limit: int) -> int:
         if last_open > last_close:
             cut = last_open
 
-    if cut <= 0:
-        return min(limit, len(text))
-    return cut
+    return max(cut, 0)
+
+
+def _split_open_tag(text: str, limit: int) -> tuple[str, str, str] | None:
+    """Si el fragmento empieza con un <a>/<b> demasiado largo, lo parte y lo reabre."""
+    if not text.startswith(("<a", "<b")):
+        return None
+    open_end = text.find(">")
+    if open_end == -1:
+        return None
+    open_tag = text[: open_end + 1]
+    tag_name = "a" if text.startswith("<a") else "b"
+    close_tag = f"</{tag_name}>"
+    budget = limit - len(close_tag)
+    if budget <= len(open_tag):
+        return None
+
+    inner_cut = min(budget, len(text))
+    window = text[:inner_cut]
+    last_amp = window.rfind("&")
+    last_semi = window.rfind(";")
+    if last_amp > last_semi:
+        inner_cut = last_amp
+    if inner_cut <= len(open_tag):
+        return None
+
+    chunk = text[:inner_cut] + close_tag
+    rest = text[inner_cut:]
+    reopen = "" if rest.startswith(close_tag) else open_tag
+    return chunk, rest, reopen
 
 
 def split_html_message(message: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
@@ -69,20 +96,40 @@ def split_html_message(message: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]
 
     chunks: list[str] = []
     remaining = message
-    while remaining:
-        if len(remaining) <= limit:
-            chunks.append(remaining)
+    reopen = ""
+    while remaining or reopen:
+        current = reopen + remaining
+        reopen = ""
+        if len(current) <= limit:
+            if current:
+                chunks.append(current)
             break
-        cut = _safe_html_cut(remaining, limit)
-        newline = remaining.rfind("\n", 0, cut)
+
+        cut = _safe_html_cut(current, limit)
+        if cut <= 0:
+            split = _split_open_tag(current, limit)
+            if split is None:
+                chunk = current[:limit]
+                chunks.append(chunk)
+                remaining = current[limit:]
+                continue
+            chunk, remaining, reopen = split
+            chunks.append(chunk)
+            continue
+
+        newline = current.rfind("\n", 0, cut)
         if newline >= limit // 2:
-            cut = newline + 1
-        chunk = remaining[:cut].rstrip("\n")
+            candidate = newline + 1
+            # No mover el corte a un salto de linea que deje una etiqueta abierta.
+            if _safe_html_cut(current, candidate) == candidate:
+                cut = candidate
+
+        chunk = current[:cut].rstrip("\n")
         if not chunk:
-            chunk = remaining[:limit]
+            chunk = current[:limit]
             cut = len(chunk)
         chunks.append(chunk)
-        remaining = remaining[cut:].lstrip("\n")
+        remaining = current[cut:].lstrip("\n")
     return chunks
 
 
@@ -92,7 +139,7 @@ def _article_summary(article: dict) -> str:
 
 
 def _html_link(url: str | None, text: str) -> str:
-    safe_text = escape_html(text)
+    safe_text = escape_html(" ".join(str(text).split()))
     if is_safe_http_url(url):
         return f'<a href="{escape_html(url)}">{safe_text}</a>'
     return safe_text
