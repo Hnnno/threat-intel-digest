@@ -48,6 +48,29 @@ El enriquecimiento de IOCs esta limitado (`MAX_IOC_ENRICHMENT`, por defecto 5) p
 
 ---
 
+## Clasificacion por palabras clave
+
+La severidad de cada articulo se decide con la seccion `keywords` de `config/sources.yaml`. El formato esperado es un mapa con los niveles `critical`, `high` y `medium`, y en cada nivel una lista de strings:
+
+```yaml
+keywords:
+  critical:
+    - "RCE"
+    - "zero-day"
+  high:
+    - "CVE"
+    - "malware"
+  medium:
+    - "patch"
+    - "advisory"
+```
+
+Si la configuracion esta incompleta o mal formada, el pipeline no se aborta. Un nivel vacio (`high:` sin lista) se trata como lista vacia. Un string suelto (`high: "CVE"`) se interpreta como una lista de un elemento. Se descartan items que no son texto o que quedan vacios, y los niveles desconocidos se ignoran. Cada correccion deja un aviso en el log.
+
+Si falta el archivo, `keywords` es null o no es un mapa, o no queda ninguna keyword valida, se registra un error y todos los articulos se clasifican como `low`. Un `title` o `summary` en `None` se trata como texto vacio.
+
+---
+
 ## Stack tecnologico
 
 - **Python 3.10+**
